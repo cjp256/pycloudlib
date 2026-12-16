@@ -31,8 +31,10 @@ class Config(dict):
 
 def parse_config(
     config_file: Optional[ConfigFile] = None,
+    *,
+    optional: bool = False,
 ) -> MutableMapping[str, Any]:
-    """Find the relevant TOML, load, and return it."""
+    """Load the first available TOML file, returning an empty mapping if optional and absent."""
     possible_configs = []
     if config_file:
         possible_configs.append(config_file)
@@ -48,6 +50,8 @@ def parse_config(
             continue
         except toml.TomlDecodeError as e:
             raise ValueError(f"Could not parse configuration file pointed to by {path}") from e
+    if optional:
+        return {}
     raise ValueError(
         "No configuration file found! Copy pycloudlib.toml.template to "
         "~/.config/pycloudlib.toml or /etc/pycloudlib.toml"

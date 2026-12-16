@@ -6,7 +6,7 @@ import base64
 import contextlib
 import datetime
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from azure.mgmt.compute import ComputeManagementClient
@@ -16,8 +16,9 @@ from azure.mgmt.resource.resources import ResourceManagementClient
 from pycloudlib.azure import security_types, util
 from pycloudlib.azure.instance import AzureInstance, VMInstanceStatus
 from pycloudlib.cloud import BaseCloud, ImageType
-from pycloudlib.config import ConfigFile
+from pycloudlib.config import ConfigFile, parse_config
 from pycloudlib.errors import (
+    CloudSetupError,
     InstanceNotFoundError,
     NetworkNotFoundError,
     PycloudlibError,
@@ -82,6 +83,18 @@ UBUNTU_CVM_IMAGES = {
 
 logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
 
+_RESOURCE_PARAMETER_TARGETS = frozenset(
+    {
+        "network_interface",
+        "network_security_group",
+        "public_ip_address",
+        "resource_group",
+        "subnet",
+        "virtual_machine",
+        "virtual_network",
+    }
+)
+
 
 class Azure(BaseCloud):
     """Azure Cloud Class."""
@@ -99,6 +112,7 @@ class Azure(BaseCloud):
         subscription_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
         region: Optional[str] = None,
+        resource_parameters: Optional[Dict[str, Dict[str, Any]]] = None,
         resource_group_params: Optional[util.AzureParams] = None,
         username: Optional[str] = None,
         enable_boot_diagnostics: bool = False,
@@ -119,6 +133,11 @@ class Azure(BaseCloud):
             subscription_id: user's subscription id key
             tenant_id: user's tenant id key
             region: The region where the instance will be created
+            resource_parameters: arbitrary parameters to merge into Azure
+                resource creation payloads, grouped by resource type. Per-call
+                parameters take precedence over these defaults. Supported
+                resource types are the values in
+                ``_RESOURCE_PARAMETER_TARGETS``.
             resource_group_params: The resource group override parameters.
             enable_boot_diagnostics: flag to configure if boot diagnostics
                 logs will be enabled and obtained for instances created.
@@ -140,6 +159,21 @@ class Azure(BaseCloud):
         self._log.debug("logging into Azure")
         self.location = region or self.config.get("region") or "centralus"
         self.username = username or "ubuntu"
+        self.resource_parameters: Dict[str, Dict[str, Any]] = {}
+        for layer in (self.config.get("resource_parameters", {}), resource_parameters):
+            if layer is None:
+                continue
+            if not isinstance(layer, dict):
+                raise CloudSetupError("Azure resource_parameters must be a table")
+            unknown_targets = sorted(set(layer).difference(_RESOURCE_PARAMETER_TARGETS))
+            if unknown_targets:
+                raise CloudSetupError(
+                    f"Unknown Azure resource parameter targets: {', '.join(unknown_targets)}"
+                )
+            for target, parameters in layer.items():
+                if not isinstance(parameters, dict):
+                    raise CloudSetupError(f"Azure resource_parameters.{target} must be a table")
+            update_nested(self.resource_parameters, layer)
 
         self.registered_instances: Dict[str, AzureInstance] = {}
         self.registered_images: Dict[str, dict] = {}
@@ -180,6 +214,13 @@ class Azure(BaseCloud):
                     self._log.info("Boot diagnostics for %s:", instance.name)
                     self._log.info("%s", instance.console_log())
         super().__exit__(exc_type, exc_value, exc_traceback)
+
+    def _check_and_get_config(self, config_file, required_values):
+        """Load resource defaults even when credentials are complete."""
+        if required_values and all(value is not None for value in required_values):
+            config = parse_config(config_file, optional=True).get(self._type, {})
+            return {"resource_parameters": config.get("resource_parameters", {})}
+        return super()._check_and_get_config(config_file, required_values)
 
     def image_serial(self, image_id):
         """Find the image serial of the latest daily image for a particular release.
@@ -265,6 +306,7 @@ class Azure(BaseCloud):
             },
         }
 
+        update_nested(parameters, self.resource_parameters.get("network_security_group", {}))
         if network_security_group_params and network_security_group_params.parameters:
             update_nested(parameters, network_security_group_params.parameters)
 
@@ -302,6 +344,7 @@ class Azure(BaseCloud):
 
         parameters = {"location": self.location, "tags": {"name": self.tag}}
 
+        update_nested(parameters, self.resource_parameters.get("resource_group", {}))
         if resource_group_params and resource_group_params.parameters:
             update_nested(parameters, resource_group_params.parameters)
 
@@ -348,6 +391,7 @@ class Azure(BaseCloud):
             },
             "tags": {"name": self.tag},
         }
+        update_nested(parameters, self.resource_parameters.get("virtual_network", {}))
         if virtual_network_params and virtual_network_params.parameters:
             update_nested(parameters, virtual_network_params.parameters)
 
@@ -392,6 +436,7 @@ class Azure(BaseCloud):
                 "addressPrefix": address_prefix,
             },
         }
+        update_nested(parameters, self.resource_parameters.get("subnet", {}))
         if subnet_params and subnet_params.parameters:
             update_nested(parameters, subnet_params.parameters)
 
@@ -434,7 +479,7 @@ class Azure(BaseCloud):
             },
             "tags": {"name": self.tag},
         }
-
+        update_nested(parameters, self.resource_parameters.get("public_ip_address", {}))
         if ip_addr_params and ip_addr_params.parameters:
             update_nested(parameters, ip_addr_params.parameters)
 
@@ -495,6 +540,7 @@ class Azure(BaseCloud):
             "tags": {"name": self.tag},
         }
 
+        update_nested(nic_config, self.resource_parameters.get("network_interface", {}))
         if nic_params and nic_params.parameters:
             update_nested(nic_config, nic_params.parameters)
 
@@ -622,6 +668,7 @@ class Azure(BaseCloud):
         if not name:
             name = "{}-vm".format(self.tag)
         params = self._create_vm_parameters(name, image_id, instance_type, nic_ids, user_data)
+        update_nested(params, self.resource_parameters.get("virtual_machine", {}))
         if vm_params:
             update_nested(params, vm_params)
         self._log.debug("Creating Azure virtual machine: %s", name)

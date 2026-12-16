@@ -23,6 +23,12 @@ tenant_id = ""
 # private_key_path = ""  # Defaults to 'public_key_path' without the '.pub'
 # key_name = ""  # Defaults to your username if not set
 
+# Examples of overrides for Azure resource creation:
+[azure.resource_parameters]
+# resource_group.tags.environment = "test"
+# subnet.properties.defaultOutboundAccess = false
+# virtual_machine.properties.diagnosticsProfile.bootDiagnostics.enabled = true
+
 [ec2]
 region = ""  # in ~/.aws/config
 # If 'aws configure sso' has been run, 'profile' should be the only credentials needed

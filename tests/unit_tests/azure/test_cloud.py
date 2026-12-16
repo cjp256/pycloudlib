@@ -9,10 +9,20 @@ from azure.core.exceptions import ResourceNotFoundError
 
 from pycloudlib.azure.cloud import Azure
 from pycloudlib.azure.util import AzureCreateParams, AzureParams
+from pycloudlib.errors import CloudSetupError
 
 CONFIG = """\
 [azure]
 
+"""
+
+RESOURCE_PARAMETERS_CONFIG = """\
+[azure]
+resource_parameters.subnet.properties.defaultOutboundAccess = false
+
+[[azure.resource_parameters.public_ip_address.properties.ipTags]]
+ipTagType = "RoutingPreference"
+tag = "Internet"
 """
 
 resource_client_mock = mock.MagicMock()
@@ -134,6 +144,91 @@ class TestCreateNetworkInterfaceClient:
         ]
 
         assert expected_calls == network_group_mock.begin_create_or_update.call_args_list
+
+
+@pytest.mark.mock_ssh_keys
+class TestResourceParameters:
+    """Tests covering generic Azure resource parameters."""
+
+    @mock.patch.object(Azure, "_create_resource_group")
+    @mock.patch("pycloudlib.azure.util.get_client")
+    def test_merge_precedence(self, _m_get_client, _m_create_resource_group):
+        """Per-call parameters override constructor and config defaults."""
+        cloud = Azure(
+            tag="tag",
+            timestamp_suffix=False,
+            config_file=StringIO(RESOURCE_PARAMETERS_CONFIG),
+            resource_parameters={"subnet": {"properties": {"defaultOutboundAccess": True}}},
+        )
+
+        create = cloud.network_client.subnets.begin_create_or_update
+        cloud._create_subnet("vnet")
+        assert create.call_args.args[3]["properties"]["defaultOutboundAccess"] is True
+        cloud._create_subnet(
+            "vnet",
+            AzureCreateParams("subnet", "rg", {"properties": {"defaultOutboundAccess": False}}),
+        )
+        assert create.call_args.args[3] == {
+            "properties": {
+                "addressPrefix": "10.0.0.0/24",
+                "defaultOutboundAccess": False,
+            }
+        }
+
+    @pytest.mark.parametrize(
+        "config, overrides, error",
+        [
+            ("", {"subent": {}}, "Unknown Azure resource parameter targets: subent"),
+            ("resource_parameters = false", None, "resource_parameters must be a table"),
+            ("resource_parameters.subnet = 1", {"subnet": {}}, "subnet must be a table"),
+            ("", {"subnet": False}, "subnet must be a table"),
+        ],
+    )
+    def test_invalid_parameters(self, config, overrides, error):
+        """Reject invalid layers before merging them."""
+        with pytest.raises(CloudSetupError, match=error):
+            Azure(tag="tag", config_file=StringIO(CONFIG + config), resource_parameters=overrides)
+
+    @mock.patch.object(Azure, "_create_resource_group")
+    @mock.patch("pycloudlib.azure.util.get_client")
+    def test_discovered_defaults(self, _client, _group, monkeypatch, tmp_path):
+        """Complete credentials still allow resource defaults without changing region."""
+        path = tmp_path / "pycloudlib.toml"
+        path.write_text(RESOURCE_PARAMETERS_CONFIG.replace("[azure]", '[azure]\nregion = "eastus"'))
+        monkeypatch.setenv("PYCLOUDLIB_CONFIG", str(path))
+        cloud = Azure(
+            tag="tag",
+            subscription_id="id",
+            client_id="id",
+            client_secret="secret",
+            tenant_id="tenant",
+        )
+        assert cloud.location == "centralus"
+        assert cloud.resource_parameters["subnet"]["properties"]["defaultOutboundAccess"] is False
+
+    @mock.patch.object(Azure, "_create_resource_group")
+    @mock.patch("pycloudlib.azure.util.get_client")
+    def test_virtual_machine_parameters(self, _client, _group):
+        """Merge VM defaults before applying per-call parameters."""
+        cloud = Azure(
+            tag="tag",
+            config_file=StringIO(CONFIG),
+            resource_parameters={
+                "virtual_machine": {"properties": {"evictionPolicy": "Delete", "priority": "Spot"}}
+            },
+        )
+        cloud.key_pair = mock.Mock(public_key_content="ssh-rsa public-key")
+        cloud._create_virtual_machine(
+            image_id="Canonical:ubuntu-24_04-lts:server:latest",
+            instance_type="Standard_D2s_v3",
+            nic_ids=["nic-id"],
+            user_data=None,
+            name="vm-name",
+            vm_params={"properties": {"priority": "Regular"}},
+        )
+        parameters = cloud.compute_client.virtual_machines.begin_create_or_update.call_args.args[2]
+        assert parameters["properties"]["evictionPolicy"] == "Delete"
+        assert parameters["properties"]["priority"] == "Regular"
 
 
 @pytest.mark.mock_ssh_keys
@@ -363,6 +458,21 @@ class TestNonComputeParamsOverrides:
                 )
             ]
         assert expected_calls == subnets.begin_create_or_update.call_args_list
+
+    @mock.patch.object(Azure, "_create_resource_group")
+    def test_network_defaults(self, _group, _m_get_client):
+        """Pass configured subnet and public IP properties to the Azure SDK."""
+        cloud = Azure(tag="pyc-test", config_file=StringIO(RESOURCE_PARAMETERS_CONFIG))
+        cloud._create_subnet("vnet001")
+        cloud._create_ip_address()
+        subnet = cloud.network_client.subnets.begin_create_or_update.call_args.args[3]
+        public_ip = cloud.network_client.public_ip_addresses.begin_create_or_update.call_args.args[
+            2
+        ]
+        assert subnet["properties"]["defaultOutboundAccess"] is False
+        assert public_ip["properties"]["ipTags"] == [
+            {"ipTagType": "RoutingPreference", "tag": "Internet"}
+        ]
 
     @pytest.mark.parametrize(
         "ip_obj",

@@ -32,6 +32,25 @@ This way we can create different Azure instances with different configurations.
 
 Azure requires an SSH key to be uploaded before using it. See the SSH Key page for more details.
 
+## Resource Creation
+
+Use Azure REST property names in `[azure.resource_parameters]` to customize
+new resources. For example, to tag resource groups and disable default
+outbound access on subnets:
+
+```toml
+[azure.resource_parameters]
+resource_group.tags.environment = "test"
+subnet.properties.defaultOutboundAccess = false
+```
+
+Supported targets are `network_interface`, `network_security_group`,
+`public_ip_address`, `resource_group`, `subnet`, `virtual_machine`, and
+`virtual_network`. The configuration overrides built-in defaults, the
+`resource_parameters` constructor argument overrides the configuration,
+and per-call parameters take precedence. Nested tables merge; lists replace
+the previous list.
+
 ## Image Lookup
 
 To find latest daily Azure image for a release of Ubuntu:
