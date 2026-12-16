@@ -8,6 +8,7 @@ import pytest
 from azure.core.exceptions import ResourceNotFoundError
 
 from pycloudlib.azure.cloud import Azure
+from pycloudlib.azure.instance import AzureInstance
 from pycloudlib.azure.util import AzureCreateParams, AzureParams
 
 CONFIG = """\
@@ -502,3 +503,41 @@ class TestNonComputeParamsOverrides:
                 )
             ]
         assert expected_calls == network_interfaces.begin_create_or_update.call_args_list
+
+
+@pytest.mark.mock_ssh_keys
+class TestBootDiagnostics:
+    """Tests for Azure VM boot diagnostics."""
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    @mock.patch.object(AzureInstance, "_get_boot_diagnostics", return_value="boot log")
+    def test_lazy_boot_logs(self, get_logs, enabled):
+        """Do not wait for logs at launch or request them when disabled."""
+        instance = AzureInstance(
+            key_pair=mock.Mock(),
+            client=mock.Mock(),
+            network_client=mock.Mock(),
+            instance={"vm": mock.Mock(), "rg_name": "rg", "ip_address": "192.0.2.1"},
+            get_boot_diagnostics=enabled,
+        )
+        get_logs.assert_not_called()
+        expected = "boot log" if enabled else None
+        assert instance.console_log() == expected
+        assert instance.console_log() == expected
+        assert get_logs.call_count == int(enabled)
+
+    @pytest.mark.parametrize(
+        "kwargs, enabled", [({}, True), ({"enable_boot_diagnostics": False}, False)]
+    )
+    @mock.patch.object(Azure, "_create_resource_group")
+    @mock.patch("pycloudlib.azure.util.get_client")
+    def test_vm_diagnostics(self, _client, _group, kwargs, enabled):
+        """Enable diagnostics unless explicitly disabled."""
+        cloud = Azure(tag="tag", config_file=StringIO(CONFIG), **kwargs)
+        cloud.key_pair = mock.Mock(public_key_content="ssh-rsa public-key")
+        parameters = cloud._create_vm_parameters(
+            "vm", "Canonical:ubuntu-24_04-lts:server:latest", "Standard_D2s_v3", ["nic-id"], None
+        )
+        assert (
+            parameters["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"] is enabled
+        )

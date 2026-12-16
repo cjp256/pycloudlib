@@ -101,7 +101,7 @@ class Azure(BaseCloud):
         region: Optional[str] = None,
         resource_group_params: Optional[util.AzureParams] = None,
         username: Optional[str] = None,
-        enable_boot_diagnostics: bool = False,
+        enable_boot_diagnostics: bool = True,
     ):
         """Initialize the connection to Azure.
 
@@ -120,8 +120,8 @@ class Azure(BaseCloud):
             tenant_id: user's tenant id key
             region: The region where the instance will be created
             resource_group_params: The resource group override parameters.
-            enable_boot_diagnostics: flag to configure if boot diagnostics
-                logs will be enabled and obtained for instances created.
+            enable_boot_diagnostics: enable boot diagnostics and retrieve logs
+                for new instances by default. Set False to opt out.
         """
         super().__init__(
             tag,
@@ -927,7 +927,11 @@ class Azure(BaseCloud):
             instance=instance_info,
             network_client=self.network_client,
             username=username,
-            get_boot_diagnostics=self._enable_boot_diagnostics,
+            get_boot_diagnostics=bool(
+                vm.diagnostics_profile
+                and vm.diagnostics_profile.boot_diagnostics
+                and vm.diagnostics_profile.boot_diagnostics.enabled
+            ),
             status=vm_state,
         )
 

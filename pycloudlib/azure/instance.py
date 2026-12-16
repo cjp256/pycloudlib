@@ -5,10 +5,11 @@ import datetime
 import time
 from collections import namedtuple
 from enum import Enum, auto
+from functools import cached_property
 from typing import Any, Dict, List, Optional
 
 import requests
-from azure.core.exceptions import ResourceExistsError
+from azure.core.exceptions import AzureError
 from azure.mgmt.compute import ComputeManagementClient
 from azure.mgmt.network import NetworkManagementClient
 from azure.mgmt.network.models import NetworkInterface
@@ -63,7 +64,7 @@ class AzureInstance(BaseInstance):
         self._instance = instance
         self.boot_timeout = 300
         self._status: VMInstanceStatus = status
-        self._boot_diagnostics_log = self._get_boot_diagnostics() if get_boot_diagnostics else None
+        self._boot_diagnostics_enabled = get_boot_diagnostics
 
     def wait_for_delete(self):
         """Wait for instance to be deleted."""
@@ -138,11 +139,15 @@ class AzureInstance(BaseInstance):
         """Return instance location."""
         return self._instance["vm"].location
 
+    @cached_property
+    def _boot_diagnostics_log(self) -> Optional[str]:
+        if self._boot_diagnostics_enabled:
+            return self._get_boot_diagnostics()
+        return None
+
     def console_log(self) -> Optional[str]:
-        """Return the instance console log."""
-        if not self._boot_diagnostics_log:
-            return None
-        return self._boot_diagnostics_log
+        """Fetch the instance console log on first use."""
+        return self._boot_diagnostics_log or None
 
     @property
     def status(self) -> VMInstanceStatus:
@@ -183,16 +188,17 @@ class AzureInstance(BaseInstance):
             diagnostics = virtual_machines.retrieve_boot_diagnostics_data(
                 self._instance["rg_name"], self.name
             )
+            if not diagnostics.serial_console_log_blob_uri:
+                self._log.warning("Azure returned no serial console log URI for %s", self.name)
+                return None
             # Azure has a 60 secs delay for the boot diagnostics to be active.
             time.sleep(BOOT_DIAGNOSTICS_URI_DELAY)
-            if not diagnostics.serial_console_log_blob_uri:
-                raise PycloudlibError("No serial console log blob uri has been set.")
             response = requests.get(diagnostics.serial_console_log_blob_uri, timeout=10)
-        except ResourceExistsError:
-            self._log.warning("Boot diagnostics not enabled, so none is collected.")
-            return None
-        except requests.exceptions.Timeout as e:
-            self._log.error("Request timed out while getting boot diagnostics logs: %s", e)
+            response.raise_for_status()
+        except (AzureError, requests.RequestException) as exc:
+            self._log.warning(
+                "Cannot retrieve boot diagnostics for %s: %s", self.name, type(exc).__name__
+            )
             return None
         return response.text
 

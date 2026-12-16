@@ -106,3 +106,8 @@ To delete the image when the snapshot is no longer required:
 ```python
 azure.image_delete(image_id_snapshot)
 ```
+
+## Boot Diagnostics
+
+Boot diagnostics are enabled by default for new VMs. To disable them, pass
+`enable_boot_diagnostics=False`. `console_log()` retrieves the log on first use.
