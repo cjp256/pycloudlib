@@ -18,6 +18,8 @@ client_id = ""
 client_secret = ""
 subscription_id = ""
 tenant_id = ""
+# Set true to use credentials from your local `az login` session instead.
+use_azure_cli_credential = false
 # region = "centralus"
 # public_key_path = "~/.ssh/id_rsa.pub"
 # private_key_path = ""  # Defaults to 'public_key_path' without the '.pub'

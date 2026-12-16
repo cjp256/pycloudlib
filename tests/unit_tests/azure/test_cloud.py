@@ -9,6 +9,7 @@ from azure.core.exceptions import ResourceNotFoundError
 
 from pycloudlib.azure.cloud import Azure
 from pycloudlib.azure.util import AzureCreateParams, AzureParams
+from pycloudlib.errors import CloudSetupError
 
 CONFIG = """\
 [azure]
@@ -22,6 +23,79 @@ resource_mock = mock.MagicMock()
 network_client_mock = mock.MagicMock()
 network_group_mock = mock.MagicMock()
 compute_client_mock = mock.MagicMock()
+
+AZURE_CLI_CONFIG = """\
+[azure]
+subscription_id = "subscription-id"
+use_azure_cli_credential = true
+"""
+PRINCIPAL = dict(client_id="id", client_secret="secret", tenant_id="tenant", subscription_id="sub")
+
+
+@pytest.mark.mock_ssh_keys
+class TestCredentials:
+    """Tests covering Azure credential configuration."""
+
+    @pytest.mark.parametrize(
+        "config, kwargs, cli, subscription",
+        [
+            (None, dict(subscription_id="sub", use_azure_cli_credential=True), True, "sub"),
+            (AZURE_CLI_CONFIG, {}, True, "subscription-id"),
+            (AZURE_CLI_CONFIG, {"subscription_id": ""}, True, "subscription-id"),
+            (AZURE_CLI_CONFIG, PRINCIPAL, True, "sub"),
+            (AZURE_CLI_CONFIG, dict(PRINCIPAL, use_azure_cli_credential=False), False, "sub"),
+            (None, PRINCIPAL, False, "sub"),
+        ],
+    )
+    @mock.patch("pycloudlib.azure.util.AzureCliCredential")
+    @mock.patch("pycloudlib.azure.util.ClientSecretCredential")
+    def test_credentials(
+        self, principal, azure_cli, config, kwargs, cli, subscription, monkeypatch, tmp_path
+    ):
+        """Use the CLI only when explicitly selected."""
+        monkeypatch.delenv("PYCLOUDLIB_CONFIG", raising=False)
+        monkeypatch.setattr("pycloudlib.config.CONFIG_PATHS", [])
+        if config is None and not cli:
+            path = tmp_path / "pycloudlib.toml"
+            path.write_text(AZURE_CLI_CONFIG)
+            monkeypatch.setenv("PYCLOUDLIB_CONFIG", str(path))
+        client = mock.Mock()
+        for name in ("Resource", "Network", "Compute"):
+            monkeypatch.setattr(f"pycloudlib.azure.cloud.{name}ManagementClient", client)
+        Azure(tag="tag", config_file=StringIO(config) if config else None, **kwargs)
+        if cli:
+            principal.assert_not_called()
+            azure_cli.assert_called_with()
+        else:
+            azure_cli.assert_not_called()
+            principal.assert_called_with(tenant_id="tenant", client_id="id", client_secret="secret")
+        credential = azure_cli if cli else principal
+        assert (
+            client.call_args_list
+            == [mock.call(credential.return_value, subscription_id=subscription)] * 3
+        )
+
+    @pytest.mark.parametrize(
+        "config, kwargs, error",
+        [
+            (CONFIG, {"subscription_id": "sub"}, "clientId, clientSecret, tenantId"),
+            (CONFIG, dict(PRINCIPAL, client_secret=""), "clientSecret"),
+            (CONFIG, {"use_azure_cli_credential": True}, "subscriptionId"),
+            (
+                AZURE_CLI_CONFIG.replace("true", '"false"'),
+                {},
+                "use_azure_cli_credential must be a boolean",
+            ),
+        ],
+    )
+    @mock.patch("pycloudlib.azure.util.AzureCliCredential")
+    @mock.patch("pycloudlib.azure.util.ClientSecretCredential")
+    def test_invalid_credentials(self, principal, azure_cli, config, kwargs, error):
+        """Reject invalid settings before creating credentials."""
+        with pytest.raises(CloudSetupError, match=error):
+            Azure(tag="tag", config_file=StringIO(config), **kwargs)
+        principal.assert_not_called()
+        azure_cli.assert_not_called()
 
 
 # Disable this one because we're intentionally testing a protected member

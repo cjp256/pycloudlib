@@ -98,16 +98,13 @@ class Azure(BaseCloud):
         client_secret: Optional[str] = None,
         subscription_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        use_azure_cli_credential: Optional[bool] = None,
         region: Optional[str] = None,
         resource_group_params: Optional[util.AzureParams] = None,
         username: Optional[str] = None,
         enable_boot_diagnostics: bool = False,
     ):
         """Initialize the connection to Azure.
-
-        Azure will try to read user credentials form the /home/$USER/.azure
-        folder. However, we can overwrite those credentials with the provided
-        id parameters.
 
         Args:
             tag: string used to name and tag resources with
@@ -118,21 +115,23 @@ class Azure(BaseCloud):
             client_secret: user's client secret access key
             subscription_id: user's subscription id key
             tenant_id: user's tenant id key
+            use_azure_cli_credential: use ``az login`` instead of a service
+                principal. Defaults to the configured value or False.
             region: The region where the instance will be created
             resource_group_params: The resource group override parameters.
             enable_boot_diagnostics: flag to configure if boot diagnostics
                 logs will be enabled and obtained for instances created.
         """
+        required_values = (
+            [subscription_id]
+            if use_azure_cli_credential
+            else [client_id, client_secret, subscription_id, tenant_id]
+        )
         super().__init__(
             tag,
             timestamp_suffix,
             config_file,
-            required_values=[
-                client_id,
-                client_secret,
-                subscription_id,
-                tenant_id,
-            ],
+            required_values=required_values if config_file is None else None,
         )
 
         self.created_resource_groups: List = []
@@ -144,7 +143,9 @@ class Azure(BaseCloud):
         self.registered_instances: Dict[str, AzureInstance] = {}
         self.registered_images: Dict[str, dict] = {}
 
-        config_dict = {}
+        if use_azure_cli_credential is None:
+            use_azure_cli_credential = self.config.get("use_azure_cli_credential", False)
+        config_dict: Dict[str, object] = {"useAzureCliCredential": use_azure_cli_credential}
 
         client_id = client_id or self.config.get("client_id")
         if client_id:

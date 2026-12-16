@@ -4,7 +4,7 @@ The following page documents the Azure cloud integration in pycloudlib.
 
 ## Credentials
 
-To access Azure requires users to have four different keys:
+By default, accessing Azure requires four service principal settings:
 
 * client id
 * client secret id
@@ -12,6 +12,9 @@ To access Azure requires users to have four different keys:
 * subscription id
 
 These should be set in pycloudlib.toml.
+
+Alternatively, run `az login` and set `use_azure_cli_credential = true` under
+`[azure]`. Only `subscription_id` is required in this mode.
 
 ### Passed Directly (Deprecated)
 
